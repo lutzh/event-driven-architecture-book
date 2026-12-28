@@ -1,0 +1,41 @@
+name: click-and-collect
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: click-and-collect
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: click-and-collect/go.mod
+          cache-dependency-path: click-and-collect/go.sum
+
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::Some files are not formatted, run 'make fmt'"
+            gofmt -d .
+            exit 1
+          fi
+
+      - name: Unit tests
+        run: make test
+
+      # Uses Testcontainers, Docker is preinstalled on the runner
+      - name: Integration tests
+        run: make integration-test
