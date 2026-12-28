@@ -1,0 +1,8 @@
+# Tells Grafana where to find the dashboard of the services, services.json.
+apiVersion: 1
+
+providers:
+  - name: Services
+    type: file
+    options:
+      path: /otel-lgtm/grafana/conf/provisioning/dashboards/services

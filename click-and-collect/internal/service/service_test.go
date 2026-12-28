@@ -16,25 +16,29 @@ import (
 // the tests. Run exits the process, so it can only be tested in a separate one.
 const scenarioVariable = "SERVICE_TEST_SCENARIO"
 
+// noCollector points the service to an address where no collector listens. That must
+// affect neither the service nor its shutdown.
+const noCollector = "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:1"
+
 func TestMain(m *testing.M) {
 	switch os.Getenv(scenarioVariable) {
 	case "":
 		os.Exit(m.Run())
 	case "stops when asked":
-		Run(func(ctx context.Context) error {
+		Run("test", func(ctx context.Context) error {
 			defer fmt.Println("cleaned up")
 			fmt.Println("started")
 			<-ctx.Done()
 			return nil
 		})
 	case "fails":
-		Run(func(ctx context.Context) error {
+		Run("test", func(ctx context.Context) error {
 			defer fmt.Println("cleaned up")
 			fmt.Println("started")
 			return errors.New("failure")
 		})
 	case "hangs during shutdown":
-		Run(func(ctx context.Context) error {
+		Run("test", func(ctx context.Context) error {
 			fmt.Println("started")
 			<-ctx.Done()
 			fmt.Println("shutting down")
@@ -74,10 +78,10 @@ func TestRun(t *testing.T) {
 }
 
 func TestSecondSignalEndsHangingShutdown(t *testing.T) {
-	// The default behaviour is restored concurrently with the start of the shutdown,
+	// The default behavior is restored concurrently with the start of the shutdown,
 	// so the second signal is repeated until it takes effect.
 	command := exec.Command(os.Args[0])
-	command.Env = append(os.Environ(), scenarioVariable+"=hangs during shutdown")
+	command.Env = append(os.Environ(), scenarioVariable+"=hangs during shutdown", noCollector)
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		t.Fatalf("connecting to output: %v", err)
@@ -117,7 +121,7 @@ func runScenario(t *testing.T, scenario string, signals []syscall.Signal) ([]str
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, os.Args[0])
-	command.Env = append(os.Environ(), scenarioVariable+"="+scenario)
+	command.Env = append(os.Environ(), scenarioVariable+"="+scenario, noCollector)
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		t.Fatalf("connecting to output: %v", err)

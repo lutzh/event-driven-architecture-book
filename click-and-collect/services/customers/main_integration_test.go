@@ -6,31 +6,29 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
-	"strings"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/modules/kafka"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/twmb/franz-go/pkg/kadm"
-	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric/noop"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/api"
 	commonv1 "github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/events/common/v1"
 	customersv1 "github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/events/customers/v1"
-	"github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/web"
+	"github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/servicetest"
 )
 
 func TestRegisterEmitsEvent(t *testing.T) {
-	brokers := startKafka(t)
-	serviceURL := startService(t, startPostgres(t), brokers)
+	brokers := servicetest.StartKafka(t, customersTopic)
+	serviceURL := servicetest.StartService(t, run, servicetest.StartPostgres(t, name), brokers)
 
 	var registered customer
 	etag := send(t, http.MethodPost, serviceURL+"/customers",
@@ -47,12 +45,12 @@ func TestRegisterEmitsEvent(t *testing.T) {
 	}
 
 	want.Version = 1
-	checkEvent(t, fromRecord(consume(t, brokers, 1)[0]), customerRegistered, want, web.Origin{})
+	checkEvent(t, servicetest.Consume(t, brokers, customersTopic, 1)[0], customerRegistered, want, api.Origin{})
 }
 
 func TestChangeContactDetailsEmitsEvents(t *testing.T) {
-	brokers := startKafka(t)
-	serviceURL := startService(t, startPostgres(t), brokers)
+	brokers := servicetest.StartKafka(t, customersTopic)
+	serviceURL := servicetest.StartService(t, run, servicetest.StartPostgres(t, name), brokers)
 
 	var ada customer
 	send(t, http.MethodPost, serviceURL+"/customers",
@@ -79,10 +77,10 @@ func TestChangeContactDetailsEmitsEvents(t *testing.T) {
 	}
 
 	// Kafka keeps the order only per key, so Bob's event can arrive at any point.
-	var adaEvents []encodedEvent
-	for _, record := range consume(t, brokers, 4) {
-		if string(record.Key) == string(ada.CustomerID) {
-			adaEvents = append(adaEvents, fromRecord(record))
+	var adaEvents []servicetest.EncodedEvent
+	for _, event := range servicetest.Consume(t, brokers, customersTopic, 4) {
+		if event.Key == string(ada.CustomerID) {
+			adaEvents = append(adaEvents, event)
 		}
 	}
 	wantEvents := []struct {
@@ -90,14 +88,14 @@ func TestChangeContactDetailsEmitsEvents(t *testing.T) {
 		customer  customer
 	}{
 		{customerRegistered, customer{CustomerID: ada.CustomerID, Name: "Ada Byron", Email: "ada@example.com", Version: 1}},
-		{customerContactDetailsChanged, customer{CustomerID: ada.CustomerID, Name: "Ada Lovelace", Email: "ada@example.com", Version: 2}},
-		{customerContactDetailsChanged, customer{CustomerID: ada.CustomerID, Name: "Ada Lovelace", Email: "lovelace@example.com", Version: 3}},
+		{contactDetailsChanged, customer{CustomerID: ada.CustomerID, Name: "Ada Lovelace", Email: "ada@example.com", Version: 2}},
+		{contactDetailsChanged, customer{CustomerID: ada.CustomerID, Name: "Ada Lovelace", Email: "lovelace@example.com", Version: 3}},
 	}
 	if len(adaEvents) != len(wantEvents) {
 		t.Fatalf("got %d events for the customer, want %d", len(adaEvents), len(wantEvents))
 	}
 	for i, want := range wantEvents {
-		checkEvent(t, adaEvents[i], want.eventType, want.customer, web.Origin{})
+		checkEvent(t, adaEvents[i], want.eventType, want.customer, api.Origin{})
 	}
 }
 
@@ -106,45 +104,45 @@ func TestEventContainsOriginOfRequest(t *testing.T) {
 		traceParent1 = "00-11111111111111111111111111111111-1111111111111111-01"
 		traceParent2 = "00-22222222222222222222222222222222-2222222222222222-00"
 	)
-	brokers := startKafka(t)
-	serviceURL := startService(t, startPostgres(t), brokers)
+	brokers := servicetest.StartKafka(t, customersTopic)
+	serviceURL := servicetest.StartService(t, run, servicetest.StartPostgres(t, name), brokers)
 
-	created, err := request(t.Context(), http.MethodPost, serviceURL+"/customers",
-		header{"X-Correlation-Id": "correlation-1", "X-Request-Id": "request-1", "traceparent": traceParent1},
+	created, err := servicetest.Request(t.Context(), http.MethodPost, serviceURL+"/customers",
+		servicetest.Header{"X-Correlation-Id": "correlation-1", "X-Request-Id": "request-1", "traceparent": traceParent1},
 		`{"name":"Ada Byron","email":"ada@example.com"}`)
 	if err != nil {
 		t.Fatalf("registering customer: %v", err)
 	}
-	if created.status != http.StatusCreated {
-		t.Fatalf("status = %d, want %d", created.status, http.StatusCreated)
+	if created.Status != http.StatusCreated {
+		t.Fatalf("status = %d, want %d", created.Status, http.StatusCreated)
 	}
 	var ada customer
-	if err := json.Unmarshal(created.body, &ada); err != nil {
+	if err := json.Unmarshal(created.Body, &ada); err != nil {
 		t.Fatalf("decoding response: %v", err)
 	}
-	changed, err := request(t.Context(), http.MethodPatch, serviceURL+"/customers/"+string(ada.CustomerID),
-		header{"If-Match": created.etag, "X-Correlation-Id": "correlation-2", "X-Request-Id": "request-2", "traceparent": traceParent2},
+	changed, err := servicetest.Request(t.Context(), http.MethodPatch, serviceURL+"/customers/"+string(ada.CustomerID),
+		servicetest.Header{"If-Match": created.ETag, "X-Correlation-Id": "correlation-2", "X-Request-Id": "request-2", "traceparent": traceParent2},
 		`{"name":"Ada Lovelace"}`)
 	if err != nil {
 		t.Fatalf("changing customer: %v", err)
 	}
-	if changed.status != http.StatusOK {
-		t.Fatalf("status = %d, want %d", changed.status, http.StatusOK)
+	if changed.Status != http.StatusOK {
+		t.Fatalf("status = %d, want %d", changed.Status, http.StatusOK)
 	}
 
-	records := consume(t, brokers, 2)
+	events := servicetest.Consume(t, brokers, customersTopic, 2)
 	ada.Version = 1
-	checkEvent(t, fromRecord(records[0]), customerRegistered, ada,
-		web.Origin{CorrelationID: "correlation-1", CausationID: "request-1", TraceParent: traceParent1})
+	checkEvent(t, events[0], customerRegistered, ada,
+		api.Origin{CorrelationID: "correlation-1", CausationID: "request-1", TraceParent: traceParent1})
 	ada.Name, ada.Version = "Ada Lovelace", 2
-	checkEvent(t, fromRecord(records[1]), customerContactDetailsChanged, ada,
-		web.Origin{CorrelationID: "correlation-2", CausationID: "request-2", TraceParent: traceParent2})
+	checkEvent(t, events[1], contactDetailsChanged, ada,
+		api.Origin{CorrelationID: "correlation-2", CausationID: "request-2", TraceParent: traceParent2})
 }
 
 func TestConcurrentChangesArePublishedInOrder(t *testing.T) {
 	const changes = 20
-	brokers := startKafka(t)
-	serviceURL := startService(t, startPostgres(t), brokers)
+	brokers := servicetest.StartKafka(t, customersTopic)
+	serviceURL := servicetest.StartService(t, run, servicetest.StartPostgres(t, name), brokers)
 
 	var registered customer
 	send(t, http.MethodPost, serviceURL+"/customers",
@@ -158,17 +156,17 @@ func TestConcurrentChangesArePublishedInOrder(t *testing.T) {
 			body := fmt.Sprintf(`{"name":"Ada %d"}`, i)
 			status := http.StatusPreconditionFailed
 			for status == http.StatusPreconditionFailed {
-				current, err := request(t.Context(), http.MethodGet, customerURL, nil, "")
+				current, err := servicetest.Request(t.Context(), http.MethodGet, customerURL, nil, "")
 				if err != nil {
 					t.Errorf("getting customer: %v", err)
 					return
 				}
-				changed, err := request(t.Context(), http.MethodPatch, customerURL, header{"If-Match": current.etag}, body)
+				changed, err := servicetest.Request(t.Context(), http.MethodPatch, customerURL, servicetest.Header{"If-Match": current.ETag}, body)
 				if err != nil {
 					t.Errorf("changing customer: %v", err)
 					return
 				}
-				status = changed.status
+				status = changed.Status
 			}
 			if status != http.StatusOK {
 				t.Errorf("status = %d, want %d", status, http.StatusOK)
@@ -177,9 +175,9 @@ func TestConcurrentChangesArePublishedInOrder(t *testing.T) {
 	}
 	wg.Wait()
 
-	for i, record := range consume(t, brokers, changes+1) {
+	for i, encoded := range servicetest.Consume(t, brokers, customersTopic, changes+1) {
 		var event customersv1.CustomerEvent
-		if err := proto.Unmarshal(record.Value, &event); err != nil {
+		if err := proto.Unmarshal(encoded.Value, &event); err != nil {
 			t.Fatalf("decoding event %d: %v", i, err)
 		}
 		if got := event.GetMetadata().GetSequenceNo(); got != int64(i+1) {
@@ -189,8 +187,8 @@ func TestConcurrentChangesArePublishedInOrder(t *testing.T) {
 }
 
 func TestConcurrentModificationIsRejectedWithoutEvent(t *testing.T) {
-	databaseURL := startPostgres(t)
-	serviceURL := startService(t, databaseURL, unavailableKafka)
+	databaseURL := servicetest.StartPostgres(t, name)
+	serviceURL := servicetest.StartService(t, run, databaseURL, servicetest.UnavailableKafka)
 	const id = "00000000-0000-0000-0000-000000000001"
 
 	db, err := pgx.Connect(t.Context(), databaseURL)
@@ -214,15 +212,15 @@ func TestConcurrentModificationIsRejectedWithoutEvent(t *testing.T) {
 		t.Fatalf("changing customer: %v", err)
 	}
 	type result struct {
-		response response
+		response servicetest.Response
 		err      error
 	}
 	results := make(chan result, 1)
 	go func() {
-		response, err := request(t.Context(), http.MethodPatch, serviceURL+"/customers/"+id, header{"If-Match": `"1"`}, `{"name":"Ada Lovelace"}`)
+		response, err := servicetest.Request(t.Context(), http.MethodPatch, serviceURL+"/customers/"+id, servicetest.Header{"If-Match": `"1"`}, `{"name":"Ada Lovelace"}`)
 		results <- result{response, err}
 	}()
-	waitForBlockedUpdate(t, databaseURL)
+	servicetest.WaitForBlockedUpdate(t, databaseURL, "customers")
 	if err := other.Commit(t.Context()); err != nil {
 		t.Fatalf("committing transaction: %v", err)
 	}
@@ -231,8 +229,8 @@ func TestConcurrentModificationIsRejectedWithoutEvent(t *testing.T) {
 	if got.err != nil {
 		t.Fatalf("changing customer: %v", got.err)
 	}
-	if got.response.status != http.StatusPreconditionFailed {
-		t.Errorf("status = %d, want %d", got.response.status, http.StatusPreconditionFailed)
+	if got.response.Status != http.StatusPreconditionFailed {
+		t.Errorf("status = %d, want %d", got.response.Status, http.StatusPreconditionFailed)
 	}
 	var stored customer
 	send(t, http.MethodGet, serviceURL+"/customers/"+id, "", http.StatusOK, &stored)
@@ -240,14 +238,14 @@ func TestConcurrentModificationIsRejectedWithoutEvent(t *testing.T) {
 		t.Errorf("name = %q, want that of the first change, %q", stored.Name, "Ada King")
 	}
 	// The other change was made by the test, without an event.
-	if events := committedEvents(t, databaseURL); len(events) != 0 {
+	if events := servicetest.CommittedEvents(t, databaseURL); len(events) != 0 {
 		t.Errorf("got %d events, want none", len(events))
 	}
 }
 
 func TestInvalidRegistrationIsRejectedWithoutEvent(t *testing.T) {
-	databaseURL := startPostgres(t)
-	serviceURL := startService(t, databaseURL, unavailableKafka)
+	databaseURL := servicetest.StartPostgres(t, name)
+	serviceURL := servicetest.StartService(t, run, databaseURL, servicetest.UnavailableKafka)
 	send(t, http.MethodPost, serviceURL+"/customers",
 		`{"name":"Ada","email":"ada@example.com"}`, http.StatusCreated, nil)
 
@@ -266,7 +264,7 @@ func TestInvalidRegistrationIsRejectedWithoutEvent(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			send(t, http.MethodPost, serviceURL+"/customers", test.body, test.want, nil)
-			if events := committedEvents(t, databaseURL); len(events) != 1 {
+			if events := servicetest.CommittedEvents(t, databaseURL); len(events) != 1 {
 				t.Errorf("got %d events, want only that of the first registration", len(events))
 			}
 		})
@@ -274,8 +272,8 @@ func TestInvalidRegistrationIsRejectedWithoutEvent(t *testing.T) {
 }
 
 func TestChangeRequiresCurrentVersion(t *testing.T) {
-	databaseURL := startPostgres(t)
-	serviceURL := startService(t, databaseURL, unavailableKafka)
+	databaseURL := servicetest.StartPostgres(t, name)
+	serviceURL := servicetest.StartService(t, run, databaseURL, servicetest.UnavailableKafka)
 	var registered customer
 	send(t, http.MethodPost, serviceURL+"/customers",
 		`{"name":"Ada Byron","email":"ada@example.com"}`, http.StatusCreated, &registered)
@@ -303,7 +301,7 @@ func TestChangeRequiresCurrentVersion(t *testing.T) {
 			if stored.Name != "Ada Lovelace" || etag != `"2"` {
 				t.Errorf("name, ETag = %q, %s, want %q, %s", stored.Name, etag, "Ada Lovelace", `"2"`)
 			}
-			if events := committedEvents(t, databaseURL); len(events) != 2 {
+			if events := servicetest.CommittedEvents(t, databaseURL); len(events) != 2 {
 				t.Errorf("got %d events, want only the 2 of the registration and the first change", len(events))
 			}
 		})
@@ -311,23 +309,114 @@ func TestChangeRequiresCurrentVersion(t *testing.T) {
 }
 
 func TestEventStaysInOutboxWhileKafkaIsUnavailable(t *testing.T) {
-	databaseURL := startPostgres(t)
-	serviceURL := startService(t, databaseURL, unavailableKafka)
+	databaseURL := servicetest.StartPostgres(t, name)
+	serviceURL := servicetest.StartService(t, run, databaseURL, servicetest.UnavailableKafka)
 
 	var registered customer
 	send(t, http.MethodPost, serviceURL+"/customers",
 		`{"name":"Ada","email":"ada@example.com"}`, http.StatusCreated, &registered)
 
-	events := committedEvents(t, databaseURL)
+	events := servicetest.CommittedEvents(t, databaseURL)
 	if len(events) != 1 {
 		t.Fatalf("got %d events in outbox, want 1", len(events))
 	}
 	registered.Version = 1
-	checkEvent(t, events[0], customerRegistered, registered, web.Origin{})
+	checkEvent(t, events[0], customerRegistered, registered, api.Origin{})
+}
+
+func TestMetricsCountRequestsAndEvents(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	defer otel.SetMeterProvider(noop.NewMeterProvider())
+	databaseURL := servicetest.StartPostgres(t, name)
+	brokers := servicetest.StartKafka(t, customersTopic)
+
+	t.Run("events that cannot be published are waiting in the outbox", func(t *testing.T) {
+		serviceURL := servicetest.StartService(t, run, databaseURL, servicetest.UnavailableKafka)
+		send(t, http.MethodPost, serviceURL+"/customers", `{"name":"Ada","email":"ada@example.com"}`, http.StatusCreated, nil)
+		send(t, http.MethodPost, serviceURL+"/customers", `{"name":"Bob","email":"bob@example.com"}`, http.StatusCreated, nil)
+		send(t, http.MethodPost, serviceURL+"/customers", `{}`, http.StatusBadRequest, nil)
+
+		got := collectMetrics(t, reader)
+		want := measurements{requests: map[string]uint64{"/customers 201": 2, "/customers 400": 1}, outboxSize: 2}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("metrics = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("published events are counted and the outbox is empty", func(t *testing.T) {
+		servicetest.StartService(t, run, databaseURL, brokers)
+		servicetest.Consume(t, brokers, customersTopic, 2)
+
+		// The relay counts the events shortly after Kafka has received them.
+		deadline := time.Now().Add(5 * time.Second)
+		got := collectMetrics(t, reader)
+		for got.published == 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+			got = collectMetrics(t, reader)
+		}
+		if got.published != 2 || got.outboxSize != 0 {
+			t.Errorf("published, outbox size = %d, %d, want 2, 0", got.published, got.outboxSize)
+		}
+	})
+}
+
+// measurements are the metrics of the customers service.
+type measurements struct {
+	// requests contains the number of requests by route and status.
+	requests   map[string]uint64
+	published  int64
+	outboxSize int64
+}
+
+// collectMetrics reads the present state of the metrics.
+func collectMetrics(t *testing.T, reader sdkmetric.Reader) measurements {
+	t.Helper()
+	var collected metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &collected); err != nil {
+		t.Fatalf("collecting metrics: %v", err)
+	}
+	result := measurements{requests: map[string]uint64{}}
+	for _, scope := range collected.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			switch data := m.Data.(type) {
+			case metricdata.Histogram[float64]:
+				if m.Name != "http.server.request.duration" {
+					continue
+				}
+				for _, point := range data.DataPoints {
+					route, _ := point.Attributes.Value("http.route")
+					status, _ := point.Attributes.Value("http.response.status_code")
+					result.requests[fmt.Sprintf("%s %d", route.AsString(), status.AsInt64())] = point.Count
+				}
+			case metricdata.Sum[int64]:
+				if m.Name == "outbox.events.published" {
+					result.published = customersValue(t, data.DataPoints)
+				}
+			case metricdata.Gauge[int64]:
+				if m.Name == "outbox.size" {
+					result.outboxSize = customersValue(t, data.DataPoints)
+				}
+			}
+		}
+	}
+	return result
+}
+
+// customersValue returns the value for the customers topic, which must be the only one.
+func customersValue(t *testing.T, points []metricdata.DataPoint[int64]) int64 {
+	t.Helper()
+	if len(points) != 1 {
+		t.Fatalf("got values for %d topics, want 1", len(points))
+	}
+	if topic, _ := points[0].Attributes.Value("topic"); topic.AsString() != "customers" {
+		t.Fatalf("topic = %q, want %q", topic.AsString(), "customers")
+	}
+	return points[0].Value
 }
 
 func TestUnknownAndInvalidCustomerIDs(t *testing.T) {
-	serviceURL := startService(t, startPostgres(t), unavailableKafka)
+	serviceURL := servicetest.StartService(t, run, servicetest.StartPostgres(t, name), servicetest.UnavailableKafka)
 	tests := []struct {
 		name string
 		id   string
@@ -345,7 +434,7 @@ func TestUnknownAndInvalidCustomerIDs(t *testing.T) {
 }
 
 func TestProbesSucceedWhenDatabaseIsAvailable(t *testing.T) {
-	serviceURL := startService(t, startPostgres(t), unavailableKafka)
+	serviceURL := servicetest.StartService(t, run, servicetest.StartPostgres(t, name), servicetest.UnavailableKafka)
 	for _, path := range []string{"/livez", "/readyz"} {
 		t.Run(path, func(t *testing.T) {
 			send(t, http.MethodGet, serviceURL+path, "", http.StatusOK, nil)
@@ -353,150 +442,59 @@ func TestProbesSucceedWhenDatabaseIsAvailable(t *testing.T) {
 	}
 }
 
-// unavailableKafka is an address where no broker listens.
-const unavailableKafka = "127.0.0.1:1"
-
-var httpClient = &http.Client{Timeout: 10 * time.Second}
-
-// response is the part of an HTTP response that the tests examine.
-type response struct {
-	status int
-	etag   string
-	body   []byte
-}
-
-// header contains the headers of a request. Those that are empty are not sent.
-type header map[string]string
-
-// defaultTraceParent is the traceparent of all requests that do not state another.
-const defaultTraceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-
-// request sends a request, always with a traceparent. It may be called from any
-// goroutine, as it leaves it to the caller to fail the test.
-func request(ctx context.Context, method, url string, header header, body string) (response, error) {
-	request, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
-	if err != nil {
-		return response{}, fmt.Errorf("creating request: %w", err)
-	}
-	request.Header.Set("traceparent", defaultTraceParent)
-	for key, value := range header {
-		if value != "" {
-			request.Header.Set(key, value)
-		}
-	}
-	received, err := httpClient.Do(request)
-	if err != nil {
-		return response{}, err
-	}
-	defer received.Body.Close()
-	receivedBody, err := io.ReadAll(received.Body)
-	if err != nil {
-		return response{}, fmt.Errorf("reading response: %w", err)
-	}
-	return response{status: received.StatusCode, etag: received.Header.Get("ETag"), body: receivedBody}, nil
-}
-
 // send sends a request, checks the status of the response, decodes its JSON body
 // into result, unless result is nil, and returns its ETag.
 func send(t *testing.T, method, url, body string, wantStatus int, result *customer) string {
 	t.Helper()
-	got, err := request(t.Context(), method, url, nil, body)
+	got, err := servicetest.Request(t.Context(), method, url, nil, body)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, url, err)
 	}
-	if got.status != wantStatus {
-		t.Fatalf("%s %s: status = %d, want %d", method, url, got.status, wantStatus)
+	if got.Status != wantStatus {
+		t.Fatalf("%s %s: status = %d, want %d", method, url, got.Status, wantStatus)
 	}
 	if result != nil {
-		if err := json.Unmarshal(got.body, result); err != nil {
+		if err := json.Unmarshal(got.Body, result); err != nil {
 			t.Fatalf("decoding response: %v", err)
 		}
 	}
-	return got.etag
+	return got.ETag
 }
 
 // change sends a PATCH request, and checks the status and the ETag of the response.
 func change(t *testing.T, url, ifMatch, body string, wantStatus int, wantETag string) {
 	t.Helper()
-	got, err := request(t.Context(), http.MethodPatch, url, header{"If-Match": ifMatch}, body)
+	got, err := servicetest.Request(t.Context(), http.MethodPatch, url, servicetest.Header{"If-Match": ifMatch}, body)
 	if err != nil {
 		t.Fatalf("changing customer: %v", err)
 	}
-	if got.status != wantStatus || got.etag != wantETag {
-		t.Fatalf("change %s: status, ETag = %d, %q, want %d, %q", body, got.status, got.etag, wantStatus, wantETag)
+	if got.Status != wantStatus || got.ETag != wantETag {
+		t.Fatalf("change %s: status, ETag = %d, %q, want %d, %q", body, got.Status, got.ETag, wantStatus, wantETag)
 	}
-}
-
-// encodedEvent is an event as it is stored in the outbox or in Kafka.
-type encodedEvent struct {
-	topic, key, eventType, schemaName, schemaVersion, traceParent string
-	value                                                         []byte
-}
-
-// fromRecord returns the event in a Kafka record.
-func fromRecord(record *kgo.Record) encodedEvent {
-	headers := map[string]string{}
-	for _, header := range record.Headers {
-		headers[header.Key] = string(header.Value)
-	}
-	return encodedEvent{
-		topic:         record.Topic,
-		key:           string(record.Key),
-		eventType:     headers["event_type"],
-		schemaName:    headers["schema_name"],
-		schemaVersion: headers["schema_version"],
-		traceParent:   headers["traceparent"],
-		value:         record.Value,
-	}
-}
-
-// committedEvents reads all events in the outbox. It uses its own connection, so
-// it sees only what the service has committed.
-func committedEvents(t *testing.T, databaseURL string) []encodedEvent {
-	t.Helper()
-	db, err := pgx.Connect(t.Context(), databaseURL)
-	if err != nil {
-		t.Fatalf("connecting to database: %v", err)
-	}
-	defer db.Close(context.Background())
-	rows, err := db.Query(t.Context(),
-		`SELECT topic, key, event_type, schema_name, schema_version, traceparent, value FROM outbox ORDER BY id`)
-	if err != nil {
-		t.Fatalf("querying outbox: %v", err)
-	}
-	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (encodedEvent, error) {
-		var e encodedEvent
-		err := row.Scan(&e.topic, &e.key, &e.eventType, &e.schemaName, &e.schemaVersion, &e.traceParent, &e.value)
-		return e, err
-	})
-	if err != nil {
-		t.Fatalf("reading outbox: %v", err)
-	}
-	return events
 }
 
 // checkEvent compares all parts of an event with what is expected for c, the
 // state of the customer after the change. If wantOrigin has no correlation ID, the
 // event is expected to start a new correlation. If it has no traceparent, the event is
 // expected to have that of requests which do not state another.
-func checkEvent(t *testing.T, got encodedEvent, wantType eventType, c customer, wantOrigin web.Origin) {
+func checkEvent(t *testing.T, got servicetest.EncodedEvent, wantType eventType, c customer, wantOrigin api.Origin) {
 	t.Helper()
-	if got.topic != "customers" || got.key != string(c.CustomerID) {
-		t.Errorf("topic, key = %q, %q, want %q, %q", got.topic, got.key, "customers", c.CustomerID)
+	if got.Topic != "customers" || got.Key != string(c.CustomerID) {
+		t.Errorf("topic, key = %q, %q, want %q, %q", got.Topic, got.Key, "customers", c.CustomerID)
 	}
-	if got.eventType != string(wantType) || got.schemaName != "customers.v1.CustomerEvent" || got.schemaVersion != "1" {
+	if got.EventType != string(wantType) || got.SchemaName != "customers.v1.CustomerEvent" || got.SchemaVersion != "1" {
 		t.Errorf("event type, schema name, schema version = %q, %q, %q, want %q, %q, %q",
-			got.eventType, got.schemaName, got.schemaVersion, wantType, "customers.v1.CustomerEvent", "1")
+			got.EventType, got.SchemaName, got.SchemaVersion, wantType, "customers.v1.CustomerEvent", "1")
 	}
 	if wantOrigin.TraceParent == "" {
-		wantOrigin.TraceParent = defaultTraceParent
+		wantOrigin.TraceParent = servicetest.DefaultTraceParent
 	}
-	if got.traceParent != string(wantOrigin.TraceParent) {
-		t.Errorf("traceparent = %q, want %q", got.traceParent, wantOrigin.TraceParent)
+	if got.TraceParent != string(wantOrigin.TraceParent) {
+		t.Errorf("traceparent = %q, want %q", got.TraceParent, wantOrigin.TraceParent)
 	}
 
 	var event customersv1.CustomerEvent
-	if err := proto.Unmarshal(got.value, &event); err != nil {
+	if err := proto.Unmarshal(got.Value, &event); err != nil {
 		t.Fatalf("decoding event: %v", err)
 	}
 	// The ID and the timestamp are different for every event, so they are checked
@@ -514,7 +512,7 @@ func checkEvent(t *testing.T, got encodedEvent, wantType eventType, c customer, 
 		if _, err := uuid.Parse(newID); err != nil || newID == string(c.CustomerID) {
 			t.Errorf("correlation ID = %q, want a new UUID", newID)
 		}
-		wantOrigin.CorrelationID = web.CorrelationID(newID)
+		wantOrigin.CorrelationID = api.CorrelationID(newID)
 	}
 	want := &customersv1.CustomerEvent{
 		Metadata: &commonv1.EventMetadata{
@@ -534,167 +532,4 @@ func checkEvent(t *testing.T, got encodedEvent, wantType eventType, c customer, 
 	if !proto.Equal(&event, want) {
 		t.Errorf("event = %v, want %v", &event, want)
 	}
-}
-
-// waitForBlockedUpdate waits until a transaction is blocked in an update of the
-// customers table.
-func waitForBlockedUpdate(t *testing.T, databaseURL string) {
-	t.Helper()
-	db, err := pgx.Connect(t.Context(), databaseURL)
-	if err != nil {
-		t.Fatalf("connecting to database: %v", err)
-	}
-	defer db.Close(context.Background())
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		var blocked bool
-		if err := db.QueryRow(t.Context(),
-			`SELECT EXISTS (SELECT FROM pg_stat_activity
-			 WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE customers%')`).Scan(&blocked); err != nil {
-			t.Fatalf("querying activity: %v", err)
-		}
-		if blocked {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("no update was blocked")
-}
-
-// consume reads the first count records of the customers topic.
-func consume(t *testing.T, brokers string, count int) []*kgo.Record {
-	t.Helper()
-	client, err := kgo.NewClient(
-		kgo.SeedBrokers(brokers),
-		kgo.ConsumeTopics(string(customersTopic)),
-		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
-	)
-	if err != nil {
-		t.Fatalf("creating Kafka client: %v", err)
-	}
-	defer client.Close()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	var records []*kgo.Record
-	for len(records) < count {
-		fetches := client.PollFetches(ctx)
-		if err := fetches.Err(); err != nil {
-			t.Fatalf("consuming: got %d of %d records: %v", len(records), count, err)
-		}
-		records = append(records, fetches.Records()...)
-	}
-	if len(records) > count {
-		t.Fatalf("got %d records, want %d", len(records), count)
-	}
-	return records
-}
-
-// startKafka starts Kafka in a container, creates the customers topic, and
-// returns the broker's address.
-func startKafka(t *testing.T) string {
-	t.Helper()
-	container, err := kafka.Run(t.Context(), "confluentinc/confluent-local:7.5.0")
-	testcontainers.CleanupContainer(t, container)
-	if err != nil {
-		t.Fatalf("starting kafka: %v", err)
-	}
-	brokers, err := container.Brokers(t.Context())
-	if err != nil {
-		t.Fatalf("getting kafka address: %v", err)
-	}
-	client, err := kgo.NewClient(kgo.SeedBrokers(brokers...))
-	if err != nil {
-		t.Fatalf("creating Kafka client: %v", err)
-	}
-	defer client.Close()
-	// Several partitions, so that a wrong record key would show as wrong order.
-	if _, err := kadm.NewClient(client).CreateTopic(t.Context(), 3, 1, nil, string(customersTopic)); err != nil {
-		t.Fatalf("creating topic: %v", err)
-	}
-	return strings.Join(brokers, ",")
-}
-
-// startPostgres starts PostgreSQL in a container, creates the service's database
-// from schema.sql, and returns the connection string of that database.
-func startPostgres(t *testing.T) string {
-	t.Helper()
-	// The image runs init scripts with psql, as the superuser named here, so
-	// schema.sql can create the database and use \connect.
-	container, err := postgres.Run(t.Context(), "postgres:17-alpine",
-		postgres.WithUsername("app"),
-		postgres.WithPassword("app"),
-		postgres.WithInitScripts("schema.sql"),
-		postgres.BasicWaitStrategies(),
-	)
-	// Registered before the error check, because a container that failed to
-	// become ready still has to be removed.
-	testcontainers.CleanupContainer(t, container)
-	if err != nil {
-		t.Fatalf("starting postgres: %v", err)
-	}
-	endpoint, err := container.PortEndpoint(t.Context(), "5432/tcp", "")
-	if err != nil {
-		t.Fatalf("getting postgres endpoint: %v", err)
-	}
-	return "postgres://app:app@" + endpoint + "/" + name + "?sslmode=disable"
-}
-
-// startService runs the service in this process, waits until it accepts
-// connections, and returns its base URL. When the test ends, it stops the
-// service and checks that it shut down cleanly.
-func startService(t *testing.T, databaseURL, brokers string) string {
-	t.Helper()
-	address := freeAddress(t)
-	t.Setenv("DATABASE_URL", databaseURL)
-	t.Setenv("KAFKA_BROKERS", brokers)
-	t.Setenv("HTTP_ADDRESS", address)
-
-	// t.Context() is cancelled before cleanup functions run. A separate context
-	// keeps the service up until the cleanup below stops it.
-	ctx, stop := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	var runErr error
-	go func() {
-		defer close(stopped)
-		runErr = run(ctx)
-	}()
-	t.Cleanup(func() {
-		stop()
-		<-stopped
-		if runErr != nil {
-			t.Errorf("service stopped with error: %v", runErr)
-		}
-	})
-
-	deadline := time.After(10 * time.Second)
-	for {
-		connection, err := net.DialTimeout("tcp", address, time.Second)
-		if err == nil {
-			connection.Close()
-			return "http://" + address
-		}
-		select {
-		case <-stopped:
-			t.Fatal("service stopped before accepting connections")
-		case <-deadline:
-			t.Fatalf("service did not accept connections: %v", err)
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-}
-
-// freeAddress returns a local address with a currently unused port.
-//
-// NB: the port is released before the service binds it, so another process might
-// take it in the interim. The service would then fail to start, and the test with
-// it.
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("finding a free port: %v", err)
-	}
-	defer listener.Close()
-	return listener.Addr().String()
 }
