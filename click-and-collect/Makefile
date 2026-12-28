@@ -24,11 +24,6 @@ integration-test:
 fmt:
 	gofmt -w .
 
-## hooks: enable the repository's Git hooks (once per clone)
-.PHONY: hooks
-hooks:
-	git config core.hooksPath .githooks
-
 ## vet: report suspicious code, including in the integration tests
 .PHONY: vet
 vet:

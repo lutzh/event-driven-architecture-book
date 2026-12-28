@@ -29,11 +29,11 @@ const (
 )
 
 // RunRelay publishes the events in the outbox table to Kafka until ctx is
-// cancelled. It then finishes the current batch and returns nil.
+// canceled. It then finishes the current batch and returns nil.
 //
 // Failure to reach the database or Kafka does not stop the relay: the events
 // remain in the table, and the relay tries again. An error is returned only if the
-// Kafka client cannot be created.
+// Kafka client or the metrics cannot be created.
 func RunRelay(ctx context.Context, db *pgxpool.Pool, brokers []string) error {
 	kafka, err := kgo.NewClient(
 		kgo.SeedBrokers(brokers...),
@@ -47,12 +47,19 @@ func RunRelay(ctx context.Context, db *pgxpool.Pool, brokers []string) error {
 	}
 	defer kafka.Close()
 
+	metrics, err := newMetrics(db)
+	if err != nil {
+		return err
+	}
+	defer metrics.stop()
+
 	for ctx.Err() == nil {
 		published, err := publishBatch(ctx, db, kafka)
 		if err != nil {
 			slog.Error("publishing events from outbox", "error", err)
 		}
-		if err == nil && published == batchSize {
+		metrics.countPublished(ctx, published)
+		if err == nil && len(published) == batchSize {
 			// There are, in all likelihood, more events waiting.
 			continue
 		}
@@ -65,19 +72,19 @@ func RunRelay(ctx context.Context, db *pgxpool.Pool, brokers []string) error {
 }
 
 // publishBatch publishes the oldest events in the outbox and deletes them. It
-// returns the number of events published.
+// returns the events published.
 //
 // NB: should Kafka permanently reject an event, for instance because it is too
 // large, the relay retries it indefinitely and publishes nothing after it.
 // Skipping the event would instead leave consumers with a gap in the sequence
 // numbers.
-func publishBatch(ctx context.Context, db *pgxpool.Pool, kafka *kgo.Client) (int, error) {
+func publishBatch(ctx context.Context, db *pgxpool.Pool, kafka *kgo.Client) ([]*kgo.Record, error) {
 	// A batch that has started is finished even when the service is shutting down.
 	// Aborting it would publish the same events again after the restart.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), batchTimeout)
 	defer cancel()
 
-	published := 0
+	var published []*kgo.Record
 	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		// Only one instance of the service may publish at a time. Two relays
 		// working in parallel could publish the events of an entity in the wrong
@@ -111,11 +118,11 @@ func publishBatch(ctx context.Context, db *pgxpool.Pool, kafka *kgo.Client) (int
 		if err := deleteBatch(ctx, tx, ids); err != nil {
 			return fmt.Errorf("deleting published events: %w", err)
 		}
-		published = len(records)
+		published = records
 		return nil
 	})
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	return published, nil
 }

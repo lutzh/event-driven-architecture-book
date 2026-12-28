@@ -24,7 +24,7 @@ const (
 
 // CustomerEvent is the schema of all events on the "customers" topic. The
 // metadata's event_type tells what happened: "CustomerRegistered" or
-// "CustomerContactDetailsChanged".
+// "ContactDetailsChanged".
 //
 // Every event carries the customer's complete state after the change.
 // Consumers can maintain their own copy of the customer from these events,

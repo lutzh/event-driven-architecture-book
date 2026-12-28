@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package orders.v1;
+
+import "common/v1/metadata.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/events/orders/v1;ordersv1";
+
+// OrderEvent is the schema of all events on the "orders" topic. The metadata's
+// event_type tells what happened: "OrderPlaced", "OrderRescheduled" or
+// "OrderCanceled".
+//
+// Every event carries the order's complete state after the change. Consumers can
+// maintain their own copy of the order from these events, without merging changes or
+// calling the orders service.
+message OrderEvent {
+  common.v1.EventMetadata metadata = 1;
+  // Also the key of the Kafka record.
+  string order_id = 2;
+  string customer_id = 3;
+  // "placed" or "canceled".
+  string status = 4;
+  // The customer collects the order between slot_start and slot_end.
+  google.protobuf.Timestamp slot_start = 5;
+  google.protobuf.Timestamp slot_end = 6;
+  // An estimate, because the exact weight of weighed goods is known only when the
+  // order is picked.
+  int64 estimated_total_cents = 7;
+  repeated OrderLine lines = 8;
+}
+
+// OrderLine is a product in an order. The name and the price are those at the time at
+// which the order was placed.
+message OrderLine {
+  string product_id = 1;
+  string product_name = 2;
+  // Pieces, or grams for weighed goods.
+  int32 quantity = 3;
+  // The price of a piece, or of a kilogram for weighed goods.
+  int64 unit_price_cents = 4;
+  bool weighed = 5;
+}
