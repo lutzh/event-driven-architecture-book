@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package customers.v1;
+
+import "common/v1/metadata.proto";
+
+option go_package = "github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/events/customers/v1;customersv1";
+
+// CustomerEvent is the schema of all events on the "customers" topic. The
+// metadata's event_type tells what happened: "CustomerRegistered" or
+// "CustomerContactDetailsChanged".
+//
+// Every event carries the customer's complete state after the change.
+// Consumers can maintain their own copy of the customer from these events,
+// without merging changes or calling the customers service.
+message CustomerEvent {
+  common.v1.EventMetadata metadata = 1;
+  // Also the key of the Kafka record.
+  string customer_id = 2;
+  string name = 3;
+  string email = 4;
+}

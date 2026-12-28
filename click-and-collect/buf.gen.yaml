@@ -1,0 +1,7 @@
+version: v2
+plugins:
+  # Runs the plugin at the version pinned in go.mod, so there is nothing to
+  # install besides buf.
+  - local: ["go", "tool", "protoc-gen-go"]
+    out: .
+    opt: module=github.com/lutzh/event-driven-architecture-book/click-and-collect

@@ -1,0 +1,55 @@
+
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+*.class
+
+
+# Output of go build / install when placed in the repo
+bin/
+dist/
+target/
+
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool
+coverage.out
+coverage.html
+*.coverprofile
+
+# Go workspace file (usually local; remove if you commit multi-module workspaces)
+go.work
+go.work.sum
+
+# Dependency directories (remove if you intentionally vendor dependencies)
+vendor/
+
+# Environment variables and local secrets
+.env
+.env.*
+!.env.example
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+
+# Thumbnails
+Thumbs.db
+
+# Editors & IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
