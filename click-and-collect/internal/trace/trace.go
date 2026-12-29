@@ -1,3 +1,9 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
 // Package trace propagates the trace context, as defined by the W3C in
 // https://www.w3.org/TR/trace-context/, from HTTP requests to events, and from one
 // event to the next. Tracing tools use it to show what belongs together.
@@ -12,6 +18,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/twmb/franz-go/pkg/kgo"
 )
 
 // Header is the name of the header that contains the traceparent, both in HTTP
@@ -34,6 +42,17 @@ func Continue(received string) Parent {
 		return start()
 	}
 	return Parent(received)
+}
+
+// ContinueRecord returns the traceparent of the event in a Kafka record. As with
+// Continue, a new trace starts here if it is missing or invalid.
+func ContinueRecord(record *kgo.Record) Parent {
+	for _, header := range record.Headers {
+		if header.Key == Header {
+			return Continue(string(header.Value))
+		}
+	}
+	return start()
 }
 
 // format matches version 00, which is the only one so far.

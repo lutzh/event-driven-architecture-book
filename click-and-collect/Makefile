@@ -1,3 +1,9 @@
+# This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+# may be lacking in other aspects that are not relevant to that goal.
+#
+# Copyright (c) 2026 Lutz Huehnken
+# SPDX-License-Identifier: MIT
+
 ## generate: generate the Go code for the events from the Protobuf schemas (needs buf).
 ## The result is committed, so that the code can be read and compiled without buf.
 .PHONY: generate
@@ -23,6 +29,11 @@ integration-test:
 .PHONY: fmt
 fmt:
 	gofmt -w .
+
+## hooks: enable the repository's Git hooks (once per clone)
+.PHONY: hooks
+hooks:
+	git config core.hooksPath .githooks
 
 ## vet: report suspicious code, including in the integration tests
 .PHONY: vet

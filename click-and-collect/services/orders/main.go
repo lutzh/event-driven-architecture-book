@@ -1,4 +1,10 @@
-// Command orders takes the orders of customers, who collect them in a pickup slot of
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
+// The orders service takes the orders of customers, who collect them in a pickup slot of
 // their choice.
 //
 // It publishes an event about every change to the "orders" topic. This file starts

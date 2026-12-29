@@ -1,3 +1,9 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
 //go:build integration
 
 package servicetest
@@ -17,6 +23,24 @@ import (
 type EncodedEvent struct {
 	Topic, Key, EventType, SchemaName, SchemaVersion, TraceParent string
 	Value                                                         []byte
+}
+
+// Publish publishes event to Kafka, in place of the service from which it usually comes,
+// and with DefaultTraceParent as its traceparent.
+func Publish(t *testing.T, brokers string, topic outbox.Topic, key string, event outbox.Event) {
+	t.Helper()
+	record, err := outbox.NewRecord(topic, key, event, DefaultTraceParent)
+	if err != nil {
+		t.Fatalf("creating record: %v", err)
+	}
+	client, err := kgo.NewClient(kgo.SeedBrokers(brokers))
+	if err != nil {
+		t.Fatalf("creating Kafka client: %v", err)
+	}
+	defer client.Close()
+	if err := client.ProduceSync(t.Context(), record).FirstErr(); err != nil {
+		t.Fatalf("publishing event: %v", err)
+	}
 }
 
 // Consume reads the first count events of topic.

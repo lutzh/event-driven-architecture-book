@@ -1,3 +1,9 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
 package outbox
 
 import (
@@ -9,8 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
-
-	"github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/trace"
 )
 
 const (
@@ -35,15 +39,9 @@ const (
 // remain in the table, and the relay tries again. An error is returned only if the
 // Kafka client or the metrics cannot be created.
 func RunRelay(ctx context.Context, db *pgxpool.Pool, brokers []string) error {
-	kafka, err := kgo.NewClient(
-		kgo.SeedBrokers(brokers...),
-		// By default, the client waits without limit for the outcome of records it
-		// has sent, to avoid duplicates. The relay may publish events twice anyway,
-		// so it is preferable to give up at batchTimeout than to hold up the shutdown.
-		kgo.AllowIdempotentProduceCancellation(),
-	)
+	kafka, err := NewProducer(brokers)
 	if err != nil {
-		return fmt.Errorf("creating Kafka client: %w", err)
+		return err
 	}
 	defer kafka.Close()
 
@@ -58,7 +56,7 @@ func RunRelay(ctx context.Context, db *pgxpool.Pool, brokers []string) error {
 		if err != nil {
 			slog.Error("publishing events from outbox", "error", err)
 		}
-		metrics.countPublished(ctx, published)
+		metrics.rememberTopics(published)
 		if err == nil && len(published) == batchSize {
 			// There are, in all likelihood, more events waiting.
 			continue
@@ -69,6 +67,27 @@ func RunRelay(ctx context.Context, db *pgxpool.Pool, brokers []string) error {
 		}
 	}
 	return nil
+}
+
+// NewProducer returns a client that publishes events, and measures how many. The caller
+// must close it.
+func NewProducer(brokers []string) (*kgo.Client, error) {
+	counter, err := newPublishedCounter()
+	if err != nil {
+		return nil, err
+	}
+	client, err := kgo.NewClient(
+		kgo.SeedBrokers(brokers...),
+		// By default, the client waits without limit for the outcome of records it
+		// has sent, to avoid duplicates. Events may be published twice anyway, so it is
+		// preferable to give up when the context expires than to hold up the shutdown.
+		kgo.AllowIdempotentProduceCancellation(),
+		kgo.WithHooks(counter),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("creating Kafka producer: %w", err)
+	}
+	return client, nil
 }
 
 // publishBatch publishes the oldest events in the outbox and deletes them. It
@@ -156,17 +175,7 @@ func readBatch(ctx context.Context, tx pgx.Tx) ([]int64, []*kgo.Record, error) {
 			return nil, nil, err
 		}
 		ids = append(ids, id)
-		records = append(records, &kgo.Record{
-			Topic: string(m.topic),
-			Key:   []byte(m.key),
-			Value: m.value,
-			Headers: []kgo.RecordHeader{
-				{Key: HeaderEventType, Value: []byte(m.eventType)},
-				{Key: HeaderSchemaName, Value: []byte(m.schemaName)},
-				{Key: HeaderSchemaVersion, Value: []byte(m.schemaVersion)},
-				{Key: trace.Header, Value: []byte(m.traceParent)},
-			},
-		})
+		records = append(records, m.record())
 	}
 	return ids, records, rows.Err()
 }

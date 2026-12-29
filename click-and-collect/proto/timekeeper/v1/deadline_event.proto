@@ -1,0 +1,30 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
+syntax = "proto3";
+
+package timekeeper.v1;
+
+import "common/v1/metadata.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/events/timekeeper/v1;timekeeperv1";
+
+// DeadlineEvent is the schema of all events on the "timekeeper" topic. The metadata's
+// event_type tells which deadline of an order has been reached: "PickingDue" or
+// "PickupWindowClosed".
+//
+// An event states only that the time has come, not whether anything remains to be done.
+// The timekeeper does not know, for example, whether the order has been collected.
+message DeadlineEvent {
+  common.v1.EventMetadata metadata = 1;
+  // Also the key of the Kafka record.
+  string order_id = 2;
+  // The pickup slot to which the deadline belongs. If the order has been rescheduled in
+  // the meantime, this is not its current slot, and consumers must ignore the event.
+  google.protobuf.Timestamp slot_start = 3;
+  google.protobuf.Timestamp slot_end = 4;
+}

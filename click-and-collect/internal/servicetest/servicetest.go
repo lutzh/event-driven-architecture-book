@@ -1,3 +1,9 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
 //go:build integration
 
 // Package servicetest contains the boilerplate of the integration tests: it starts a
@@ -109,8 +115,9 @@ func StartPostgres(t *testing.T, database string) string {
 	return "postgres://app:app@" + endpoint + "/" + database + "?sslmode=disable"
 }
 
-// StartKafka starts Kafka in a container, creates topic, and returns the broker's address.
-func StartKafka(t *testing.T, topic outbox.Topic) string {
+// StartKafka starts Kafka in a container, creates the topics, and returns the broker's
+// address.
+func StartKafka(t *testing.T, topics ...outbox.Topic) string {
 	t.Helper()
 	container, err := kafka.Run(t.Context(), "confluentinc/confluent-local:7.5.0")
 	testcontainers.CleanupContainer(t, container)
@@ -127,8 +134,10 @@ func StartKafka(t *testing.T, topic outbox.Topic) string {
 	}
 	defer client.Close()
 	// Several partitions, so that a wrong record key would show as wrong order.
-	if _, err := kadm.NewClient(client).CreateTopic(t.Context(), 3, 1, nil, string(topic)); err != nil {
-		t.Fatalf("creating topic: %v", err)
+	for _, topic := range topics {
+		if _, err := kadm.NewClient(client).CreateTopic(t.Context(), 3, 1, nil, string(topic)); err != nil {
+			t.Fatalf("creating topic %s: %v", topic, err)
+		}
 	}
 	return strings.Join(brokers, ",")
 }

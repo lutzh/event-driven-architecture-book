@@ -1,3 +1,9 @@
+# This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+# may be lacking in other aspects that are not relevant to that goal.
+#
+# Copyright (c) 2026 Lutz Huehnken
+# SPDX-License-Identifier: MIT
+
 # The infrastructure for running the services locally: docker compose up -d
 services:
   postgres:
@@ -12,6 +18,7 @@ services:
       # the container is created, so recreate it after changing a schema.
       - ./services/customers/schema.sql:/docker-entrypoint-initdb.d/customers.sql:ro
       - ./services/orders/schema.sql:/docker-entrypoint-initdb.d/orders.sql:ro
+      - ./services/timekeeper/schema.sql:/docker-entrypoint-initdb.d/timekeeper.sql:ro
 
   kafka:
     image: apache/kafka:4.1.0
@@ -48,7 +55,7 @@ services:
       - /bin/sh
       - -ec
       - |
-        for topic in customers orders; do
+        for topic in customers orders timekeeper; do
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 \
             --create --if-not-exists --topic $$topic --partitions 3 --replication-factor 1
         done

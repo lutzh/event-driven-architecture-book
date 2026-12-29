@@ -1,3 +1,9 @@
+-- This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+-- may be lacking in other aspects that are not relevant to that goal.
+--
+-- Copyright (c) 2026 Lutz Huehnken
+-- SPDX-License-Identifier: MIT
+
 -- Creates the orders service's database and tables. Run it once with psql,
 -- connected to any existing database (\connect is a psql command):
 --
