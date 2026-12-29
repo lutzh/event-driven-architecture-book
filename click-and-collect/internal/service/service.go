@@ -1,3 +1,9 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
 // Package service runs a service as a well-behaved process, which shuts down in an
 // orderly fashion when it is asked to stop, and sends telemetry while it runs.
 package service

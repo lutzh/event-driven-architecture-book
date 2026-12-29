@@ -1,4 +1,10 @@
-// Command customers registers customers and maintains their contact details.
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
+// The customers service registers customers and maintains their contact details.
 //
 // It publishes an event about every change to the "customers" topic. This file
 // starts the service. The events are defined in events.go, and the HTTP handlers in

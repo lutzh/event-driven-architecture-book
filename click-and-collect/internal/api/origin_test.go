@@ -1,3 +1,9 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
 package api
 
 import (
@@ -7,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	commonv1 "github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/events/common/v1"
 )
 
 func TestParseOriginUsesHeaders(t *testing.T) {
@@ -65,5 +73,20 @@ func TestParseOriginStartsNewCorrelationAndTrace(t *testing.T) {
 	}
 	if first.CausationID != "" {
 		t.Errorf("causation ID = %q, want none", first.CausationID)
+	}
+}
+
+func TestOriginFromEvent(t *testing.T) {
+	const traceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+	got := OriginFromEvent(&commonv1.EventMetadata{EventId: "event-1", CorrelationId: "checkout-42", CausationId: "request-7"}, traceParent)
+	want := Origin{CorrelationID: "checkout-42", CausationID: "event-1", TraceParent: traceParent}
+	if got != want {
+		t.Errorf("origin = %+v, want %+v", got, want)
+	}
+
+	withoutCorrelation := OriginFromEvent(&commonv1.EventMetadata{EventId: "event-1"}, traceParent)
+	if _, err := uuid.Parse(string(withoutCorrelation.CorrelationID)); err != nil {
+		t.Errorf("correlation ID = %q, want a new UUID", withoutCorrelation.CorrelationID)
 	}
 }

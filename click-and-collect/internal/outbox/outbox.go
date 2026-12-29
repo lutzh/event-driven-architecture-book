@@ -1,3 +1,9 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
 // Package outbox implements the transactional outbox pattern.
 //
 // A service that writes to its database and then publishes to Kafka can crash in
@@ -19,6 +25,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/events/common/v1"
@@ -51,6 +58,9 @@ type Event interface {
 // were stored only if their transactions run one after the other. Callers ensure
 // that by changing the entity's row, which locks it, before they call Store.
 func Store(ctx context.Context, tx pgx.Tx, topic Topic, key string, event Event, traceParent trace.Parent) error {
+	if event.GetMetadata().GetSequenceNo() < 1 {
+		return errors.New("sequence number must be positive")
+	}
 	m, err := newMessage(topic, key, event, traceParent)
 	if err != nil {
 		return fmt.Errorf("creating outbox message: %w", err)
@@ -63,6 +73,17 @@ func Store(ctx context.Context, tx pgx.Tx, topic Topic, key string, event Event,
 		return fmt.Errorf("inserting into outbox: %w", err)
 	}
 	return nil
+}
+
+// NewRecord returns event as a Kafka record, in the same format in which the relay
+// publishes it. It is meant for a service that does without the relay, because it stores
+// the events to publish in a table of its own.
+func NewRecord(topic Topic, key string, event Event, traceParent trace.Parent) (*kgo.Record, error) {
+	m, err := newMessage(topic, key, event, traceParent)
+	if err != nil {
+		return nil, fmt.Errorf("creating Kafka record: %w", err)
+	}
+	return m.record(), nil
 }
 
 // message is a row of the outbox table, without its ID.
@@ -93,8 +114,6 @@ func newMessage(topic Topic, key string, event Event, traceParent trace.Parent) 
 		return message{}, errors.New("event type is required")
 	case metadata.GetVersion() == "":
 		return message{}, errors.New("schema version is required")
-	case metadata.GetSequenceNo() < 1:
-		return message{}, errors.New("sequence number must be positive")
 	case traceParent == "":
 		return message{}, errors.New("traceparent is required")
 	}
@@ -111,4 +130,19 @@ func newMessage(topic Topic, key string, event Event, traceParent trace.Parent) 
 		traceParent:   traceParent,
 		value:         value,
 	}, nil
+}
+
+// record returns the message as a Kafka record.
+func (m message) record() *kgo.Record {
+	return &kgo.Record{
+		Topic: string(m.topic),
+		Key:   []byte(m.key),
+		Value: m.value,
+		Headers: []kgo.RecordHeader{
+			{Key: HeaderEventType, Value: []byte(m.eventType)},
+			{Key: HeaderSchemaName, Value: []byte(m.schemaName)},
+			{Key: HeaderSchemaVersion, Value: []byte(m.schemaVersion)},
+			{Key: trace.Header, Value: []byte(m.traceParent)},
+		},
+	}
 }

@@ -1,3 +1,9 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
 package outbox
 
 import (
@@ -65,7 +71,6 @@ func TestNewMessageRejectsIncompleteEvents(t *testing.T) {
 		{name: "missing event ID", topic: "t", key: "k", change: func(e *customersv1.CustomerEvent) { e.Metadata.EventId = "" }},
 		{name: "missing event type", topic: "t", key: "k", change: func(e *customersv1.CustomerEvent) { e.Metadata.EventType = "" }},
 		{name: "missing schema version", topic: "t", key: "k", change: func(e *customersv1.CustomerEvent) { e.Metadata.Version = "" }},
-		{name: "missing sequence number", topic: "t", key: "k", change: func(e *customersv1.CustomerEvent) { e.Metadata.SequenceNo = 0 }},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -75,6 +80,15 @@ func TestNewMessageRejectsIncompleteEvents(t *testing.T) {
 				t.Error("incomplete event was accepted")
 			}
 		})
+	}
+}
+
+func TestStoreRejectsMissingSequenceNumber(t *testing.T) {
+	event := validEvent()
+	event.Metadata.SequenceNo = 0
+	// The event is rejected before the transaction is used, so none is needed.
+	if err := Store(t.Context(), nil, "customers", "customer-1", event, traceParent); err == nil {
+		t.Error("event without sequence number was accepted")
 	}
 }
 

@@ -1,3 +1,9 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
 syntax = "proto3";
 
 package common.v1;
@@ -16,6 +22,8 @@ message EventMetadata {
   // Version of the event schema.
   string version = 3;
   // Enumerates the events per entity (the message key) on a topic: 1, 2, 3, ...
+  // The events on the topic "timekeeper" do not have one, as they do not describe
+  // changes to an entity.
   int64 sequence_no = 4;
   // When the event occurred. Informative only, not for ordering.
   google.protobuf.Timestamp timestamp = 5;

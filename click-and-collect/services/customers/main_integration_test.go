@@ -1,3 +1,9 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
 //go:build integration
 
 package main
@@ -348,10 +354,10 @@ func TestMetricsCountRequestsAndEvents(t *testing.T) {
 		servicetest.StartService(t, run, databaseURL, brokers)
 		servicetest.Consume(t, brokers, customersTopic, 2)
 
-		// The relay counts the events shortly after Kafka has received them.
+		// The relay deletes the events shortly after Kafka has received them.
 		deadline := time.Now().Add(5 * time.Second)
 		got := collectMetrics(t, reader)
-		for got.published == 0 && time.Now().Before(deadline) {
+		for got.outboxSize != 0 && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
 			got = collectMetrics(t, reader)
 		}

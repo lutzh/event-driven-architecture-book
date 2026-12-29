@@ -1,6 +1,16 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
 package trace
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/twmb/franz-go/pkg/kgo"
+)
 
 func TestContinueKeepsValidTraceparent(t *testing.T) {
 	tests := []struct {
@@ -42,5 +52,18 @@ func TestContinueStartsNewTrace(t *testing.T) {
 				t.Errorf("both traces have the traceparent %q, want different ones", first)
 			}
 		})
+	}
+}
+
+func TestContinueRecord(t *testing.T) {
+	const received = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	eventType := kgo.RecordHeader{Key: "event_type", Value: []byte("OrderPlaced")}
+	traceparent := kgo.RecordHeader{Key: "traceparent", Value: []byte(received)}
+
+	if got := ContinueRecord(&kgo.Record{Headers: []kgo.RecordHeader{eventType, traceparent}}); got != received {
+		t.Errorf("traceparent = %q, want %q", got, received)
+	}
+	if got := ContinueRecord(&kgo.Record{Headers: []kgo.RecordHeader{eventType}}); !isValid(string(got)) {
+		t.Errorf("traceparent = %q, want a new, valid one", got)
 	}
 }

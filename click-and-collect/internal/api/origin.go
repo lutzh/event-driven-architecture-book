@@ -1,3 +1,9 @@
+// This code is meant to illustrate concepts from the book "Event-Driven Architecture". It
+// may be lacking in other aspects that are not relevant to that goal.
+//
+// Copyright (c) 2026 Lutz Huehnken
+// SPDX-License-Identifier: MIT
+
 package api
 
 import (
@@ -6,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	commonv1 "github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/events/common/v1"
 	"github.com/lutzh/event-driven-architecture-book/click-and-collect/internal/trace"
 )
 
@@ -44,6 +51,20 @@ func ParseOrigin(r *http.Request) (Origin, error) {
 		CausationID:   CausationID(requestID),
 		TraceParent:   trace.Continue(r.Header.Get(trace.Header)),
 	}, nil
+}
+
+// OriginFromEvent returns the origin of an event that is caused by another one, given
+// the metadata and the traceparent of the latter. Both belong to the same correlation.
+func OriginFromEvent(cause *commonv1.EventMetadata, traceParent trace.Parent) Origin {
+	correlationID := cause.GetCorrelationId()
+	if correlationID == "" {
+		correlationID = uuid.Must(uuid.NewV7()).String()
+	}
+	return Origin{
+		CorrelationID: CorrelationID(correlationID),
+		CausationID:   CausationID(cause.GetEventId()),
+		TraceParent:   traceParent,
+	}
 }
 
 // maxIDLength is the maximum length of an ID received in a header. The IDs become
